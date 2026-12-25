@@ -194,14 +194,17 @@ async function init() {
     acc += dt;
     let steps = 0;
     while (acc >= FIXED_DT && steps < 4) {
+      car.capturePrevState();
       car.stepControl(FIXED_DT, started ? input : { up: false, down: false, left: false, right: false, handbrake: false });
       physWorld.step(FIXED_DT);
-      traffic.update(FIXED_DT, car.root.position);
       acc -= FIXED_DT;
       steps++;
     }
+    if (acc >= FIXED_DT) acc = 0;
+    const alpha = acc / FIXED_DT;
 
-    car.syncVisuals(dt, camera);
+    car.syncVisuals(dt, camera, alpha);
+    traffic.update(dt, car.root.position);
     world.update(dt);
 
     // Move shadow frustum with the car (snapped to shadow texels to prevent shadow shimmer)

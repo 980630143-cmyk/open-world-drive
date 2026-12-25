@@ -108,7 +108,7 @@ export async function createPlayerCar(scene, physWorld, assets, onProgress) {
     mass: 1450,
     material: chassisMat,
     linearDamping: 0.02,
-    angularDamping: 0.12,
+    angularDamping: 0.22,
   });
   // Keep bottom of box collider 0.28m above tires so curbs/ramps never snag
   chassisBody.addShape(new CANNON.Box(new CANNON.Vec3(0.92, 0.36, 2.18)), new CANNON.Vec3(0, 0.16, 0.14));
@@ -128,8 +128,8 @@ export async function createPlayerCar(scene, physWorld, assets, onProgress) {
     suspensionStiffness: 38,
     suspensionRestLength: 0.34,
     frictionSlip: 2.65,
-    dampingRelaxation: 4.0,
-    dampingCompression: 3.1,
+    dampingRelaxation: 4.6,
+    dampingCompression: 3.6,
     maxSuspensionForce: 65000,
     rollInfluence: 0.14,
     axleLocal: new CANNON.Vec3(1, 0, 0),
@@ -187,12 +187,29 @@ export async function createPlayerCar(scene, physWorld, assets, onProgress) {
     lastSkidPt[wheelIdx].copy(pt);
   }
 
-  // Camera rig state (declared before placeAt so spawn/reset snaps cleanly)
+  // Physics interpolation state (eliminates fixed-step stutter on 60/120/144Hz monitors)
+  const prevPos = new THREE.Vector3();
+  const currPos = new THREE.Vector3();
+  const prevQuat = new THREE.Quaternion();
+  const currQuat = new THREE.Quaternion();
+  const prevSusp = [0.275, 0.275, 0.275, 0.275];
+  const prevSteer = [0, 0, 0, 0];
+
+  // Camera rig state (car-relative heading + smooth pullback, zero world-space lag jitter)
   const CAM_MODES = ['跟随视角', '远景视角', '引擎盖视角', '驾驶舱视角'];
   let camMode = 0;
   let orbitYaw = 0, orbitPitch = 0.14, orbitIdle = 99;
-  const camPos = new THREE.Vector3();
+  let camYaw = 0, camPull = 0, camSmoothY = 0.62;
   const camLook = new THREE.Vector3();
+
+  function capturePrevState() {
+    prevPos.set(chassisBody.position.x, chassisBody.position.y, chassisBody.position.z);
+    prevQuat.set(chassisBody.quaternion.x, chassisBody.quaternion.y, chassisBody.quaternion.z, chassisBody.quaternion.w);
+    for (let i = 0; i < 4; i++) {
+      prevSusp[i] = vehicle.wheelInfos[i].suspensionLength;
+      prevSteer[i] = vehicle.wheelInfos[i].steering;
+    }
+  }
 
   // ------------------------------------------------------------------ 4. Spawn & Reset
   function placeAt(x, z, heading = 0) {
@@ -201,14 +218,22 @@ export async function createPlayerCar(scene, physWorld, assets, onProgress) {
     chassisBody.velocity.set(0, 0, 0);
     chassisBody.angularVelocity.set(0, 0, 0);
     chassisBody.quaternion.setFromEuler(0, heading, 0);
+    prevPos.set(x, y, z);
+    currPos.set(x, y, z);
+    prevQuat.set(chassisBody.quaternion.x, chassisBody.quaternion.y, chassisBody.quaternion.z, chassisBody.quaternion.w);
+    currQuat.copy(prevQuat);
     carRoot.position.set(x, y, z);
-    carRoot.quaternion.set(chassisBody.quaternion.x, chassisBody.quaternion.y, chassisBody.quaternion.z, chassisBody.quaternion.w);
-    // Snap chase camera right behind the car
-    const fx = -Math.sin(heading), fz = -Math.cos(heading);
-    camPos.set(x - fx * 6.0, y + 2.2, z - fz * 6.0);
-    camLook.set(x + fx * 4.5, y + 0.85, z + fz * 4.5);
+    carRoot.quaternion.copy(currQuat);
+    // Heading of forward vector (-sin(h), -cos(h)) in atan2(fx, fz) convention
+    camYaw = Math.atan2(-Math.sin(heading), -Math.cos(heading));
+    camPull = 0;
+    camSmoothY = y;
     orbitYaw = 0; orbitPitch = 0.14;
-    for (let i = 0; i < 4; i++) lastSkidPt[i] = null;
+    for (let i = 0; i < 4; i++) {
+      lastSkidPt[i] = null;
+      prevSusp[i] = 0.275;
+      prevSteer[i] = 0;
+    }
   }
   // Start on a downtown avenue looking north toward the skyscrapers & highway gantry
   placeAt(3.5, 45, 0);
@@ -386,9 +411,17 @@ export async function createPlayerCar(scene, physWorld, assets, onProgress) {
     }
   }
 
-  function syncVisuals(dt, camera) {
-    carRoot.position.set(chassisBody.position.x, chassisBody.position.y, chassisBody.position.z);
-    carRoot.quaternion.set(chassisBody.quaternion.x, chassisBody.quaternion.y, chassisBody.quaternion.z, chassisBody.quaternion.w);
+  function wrapAngle(a) {
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+  }
+
+  function syncVisuals(dt, camera, alpha = 1) {
+    currPos.set(chassisBody.position.x, chassisBody.position.y, chassisBody.position.z);
+    currQuat.set(chassisBody.quaternion.x, chassisBody.quaternion.y, chassisBody.quaternion.z, chassisBody.quaternion.w);
+    carRoot.position.lerpVectors(prevPos, currPos, alpha);
+    carRoot.quaternion.slerpQuaternions(prevQuat, currQuat, alpha);
 
     tmpRight.set(1, 0, 0).applyQuaternion(carRoot.quaternion);
     let maxSkid = 0;
@@ -397,10 +430,12 @@ export async function createPlayerCar(scene, physWorld, assets, onProgress) {
       const wi = vehicle.wheelInfos[i];
       const pivot = wheelPivots[i];
       const conn = wi.chassisConnectionPointLocal;
-      // Local wheel center from suspension compression
-      pivot.position.set(conn.x, conn.y - wi.suspensionLength, conn.z);
+      // Smoothly interpolated wheel suspension & steering
+      const susp = THREE.MathUtils.lerp(prevSusp[i], wi.suspensionLength, alpha);
+      const steerA = THREE.MathUtils.lerp(prevSteer[i], wi.steering, alpha);
+      pivot.position.set(conn.x, conn.y - susp, conn.z);
       state.wheelSpins[i] -= (state.fwdSpeed * dt) / WHEEL_RADIUS;
-      pivot.rotation.y = wi.steering;
+      pivot.rotation.y = steerA;
       pivot.rotation.x = state.wheelSpins[i];
 
       // Tire skid marks when drifting / hard braking on road
@@ -420,11 +455,9 @@ export async function createPlayerCar(scene, physWorld, assets, onProgress) {
       taillightMat.emissiveIntensity = state.braking ? 3.2 : 0.35;
     }
     if (steeringWheel && steerBaseRot) {
-      // Visual steering wheel rotation (around its local Y axis inside Ferrari glTF)
       steeringWheel.rotation.set(steerBaseRot.x, steerBaseRot.y, steerBaseRot.z + state.steer * 2.4);
     }
 
-    // Update camera
     updateCamera(dt, camera);
   }
 
@@ -436,33 +469,55 @@ export async function createPlayerCar(scene, physWorld, assets, onProgress) {
     // Auto-recenter free mouse orbit after 2.5s when driving
     orbitIdle += dt;
     if (orbitIdle > 2.5 && Math.abs(state.speedKmh) > 5) {
-      orbitYaw += (0 - orbitYaw) * Math.min(1, dt * 2.5);
-      orbitPitch += (0.18 - orbitPitch) * Math.min(1, dt * 2.5);
+      const rec = 1 - Math.exp(-3.0 * dt);
+      orbitYaw += (0 - orbitYaw) * rec;
+      orbitPitch += (0.14 - orbitPitch) * rec;
     }
 
     const absKmh = Math.abs(state.speedKmh);
-    const targetFov = (camMode >= 2 ? 64 : 56) + Math.min(16, (absKmh / 240) * 16);
-    camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 5);
+    const targetFov = (camMode >= 2 ? 64 : 56) + Math.min(15, (absKmh / 240) * 15);
+    camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5.0 * dt));
     camera.updateProjectionMatrix();
 
     if (camMode === 0 || camMode === 1) {
-      // Chase / Far chase cam
-      const dist = camMode === 0 ? 5.9 : 8.6;
+      // Car-relative chase camera: smoothly tracks heading angle & gentle speed pullback,
+      // anchored directly to the interpolated car position so acceleration NEVER jitters.
+      const baseDist = camMode === 0 ? 5.9 : 8.6;
       const height = camMode === 0 ? 1.85 : 2.95;
-      // Blend car forward with velocity direction slightly for fluid drift camera feel
-      const heading = Math.atan2(tmpFwd.x, tmpFwd.z) + orbitYaw;
-      const idealX = carRoot.position.x - Math.sin(heading) * dist * Math.cos(orbitPitch);
-      const idealZ = carRoot.position.z - Math.cos(heading) * dist * Math.cos(orbitPitch);
-      const groundAtCam = sampleHeight(idealX, idealZ);
-      const idealY = Math.max(groundAtCam + 0.9, carRoot.position.y + height + Math.sin(orbitPitch) * dist * 0.55);
 
-      const follow = 1 - Math.exp(-7.5 * dt);
-      camPos.lerp(tmpP.set(idealX, idealY, idealZ), follow);
-      const lookX = carRoot.position.x + tmpFwd.x * 4.5;
-      const lookY = carRoot.position.y + 0.85;
-      const lookZ = carRoot.position.z + tmpFwd.z * 4.5;
-      camLook.lerp(tmpHit.set(lookX, lookY, lookZ), 1 - Math.exp(-12 * dt));
-      camera.position.copy(camPos);
+      const carHeading = Math.atan2(tmpFwd.x, tmpFwd.z);
+      // At speed, blend slightly toward velocity vector for natural drift sweep
+      let targetYaw = carHeading;
+      if (absKmh > 18) {
+        const vx = chassisBody.velocity.x, vz = chassisBody.velocity.z;
+        const velHeading = Math.atan2(vx, vz);
+        const diff = wrapAngle(velHeading - carHeading);
+        if (Math.abs(diff) < 1.2) targetYaw = carHeading + diff * 0.35;
+      }
+      const yawLerp = 1 - Math.exp(-(absKmh > 10 ? 7.5 : 4.5) * dt);
+      camYaw = wrapAngle(camYaw + wrapAngle(targetYaw - camYaw) * yawLerp);
+
+      // Gentle dynamic pullback during hard acceleration (0..0.85m, never fights physics steps)
+      const targetPull = (state.throttle > 0.1 ? 0.45 : 0) + Math.min(0.55, (absKmh / 240) * 0.55);
+      camPull += (targetPull - camPull) * (1 - Math.exp(-4.0 * dt));
+
+      const dist = baseDist + camPull;
+      const viewYaw = camYaw + orbitYaw;
+      const cx = carRoot.position.x - Math.sin(viewYaw) * dist * Math.cos(orbitPitch);
+      const cz = carRoot.position.z - Math.cos(viewYaw) * dist * Math.cos(orbitPitch);
+
+      // Smooth vertical elevation so small suspension bumps don't bounce the horizon
+      const wantY = carRoot.position.y;
+      camSmoothY += (wantY - camSmoothY) * (1 - Math.exp(-12.0 * dt));
+      const groundAtCam = sampleHeight(cx, cz);
+      const cy = Math.max(groundAtCam + 0.9, camSmoothY + height + Math.sin(orbitPitch) * dist * 0.55);
+
+      camera.position.set(cx, cy, cz);
+      camLook.set(
+        carRoot.position.x + Math.sin(camYaw) * 4.5,
+        camSmoothY + 0.85,
+        carRoot.position.z + Math.cos(camYaw) * 4.5,
+      );
       camera.lookAt(camLook);
     } else if (camMode === 2) {
       // Hood cam
@@ -486,6 +541,7 @@ export async function createPlayerCar(scene, physWorld, assets, onProgress) {
     root: carRoot,
     body: chassisBody,
     state,
+    capturePrevState,
     stepControl,
     syncVisuals,
     placeAt,
@@ -495,7 +551,7 @@ export async function createPlayerCar(scene, physWorld, assets, onProgress) {
     },
     cycleCamera() {
       camMode = (camMode + 1) % CAM_MODES.length;
-      orbitYaw = 0; orbitPitch = 0.18;
+      orbitYaw = 0; orbitPitch = 0.14;
       return CAM_MODES[camMode];
     },
     orbit(dx, dy) {
