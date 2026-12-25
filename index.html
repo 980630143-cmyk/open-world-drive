@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>开放世界驾驶 · Open World Drive</title>
+  <script type="module" crossorigin src="./assets/index-lfzA70rd.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-BYcGsHmG.css">
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div id="hud" class="hidden">
+    <div id="speedo">
+      <div class="row"><span id="spd">0</span><span class="unit">km/h</span></div>
+      <div class="row2"><span id="gear">N</span><div id="rpmbar"><div id="rpm"></div><div class="redline"></div></div></div>
+    </div>
+    <div id="zone">市中心 · Downtown</div>
+    <div id="mapwrap"><canvas id="minimap" width="440" height="440"></canvas><div class="north">N</div></div>
+    <div id="help">
+      <b>W/↑</b> 油门　<b>S/↓</b> 刹车/倒车　<b>A D/← →</b> 转向　<b>空格</b> 手刹漂移<br />
+      <b>C</b> 切换视角　<b>R</b> 复位　<b>鼠标拖动</b> 环视　<b>1-5</b> 传送地标　<b>M</b> 静音　<b>H</b> 帮助
+    </div>
+    <div id="toast"></div>
+    <div id="touch" class="hidden">
+      <div class="tgroup">
+        <button class="tbtn" data-k="left">◀</button>
+        <button class="tbtn" data-k="right">▶</button>
+      </div>
+      <div class="tgroup">
+        <button class="tbtn small" data-act="cam">视角</button>
+        <button class="tbtn small" data-act="reset">复位</button>
+        <button class="tbtn small" data-k="handbrake">手刹</button>
+        <button class="tbtn small" data-k="down">刹车</button>
+        <button class="tbtn gas" data-k="up">油门</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="loading">
+    <div class="card">
+      <div class="title">开放世界驾驶</div>
+      <div class="sub">Open World Drive · 城市 / 环线 / 山路 / 湖泊</div>
+      <div class="bar"><div id="loadbar"></div></div>
+      <div id="loadtxt">正在加载资源…</div>
+      <button id="startBtn" class="hidden">开始驾驶</button>
+    </div>
+  </div>
+
+</body>
+</html>
